@@ -36,11 +36,62 @@ export default class Traffic extends BaseWidget {
         this.datasets = {inbytes: [], outbytes: []};
         this.configurable = true;
         this.configChanged = false;
+        this.unit = 'auto';
     }
 
     _set_alpha(color, opacity) {
         const op = Math.round(Math.min(Math.max(opacity || 1, 0), 1) * 255);
         return color + op.toString(16).toUpperCase();
+    }
+
+    _unitLabel() {
+        const labels = {
+            kbit: 'Kbit/s', mbit: 'Mbit/s', gbit: 'Gbit/s',
+            kbyte: 'KByte/s', mbyte: 'MByte/s', gbyte: 'GByte/s'
+        };
+        return labels[this.unit] ?? '';
+    }
+
+    // scales a raw bits/s value down to the currently selected fixed unit,
+    // widening precision when it lands below 1 (e.g. ~1 MByte/s pinned to
+    // GByte/s) instead of always rounding it down to 0
+    _scaledValue(value, decimals = 2) {
+        const divisors = {
+            kbit: 1e3, mbit: 1e6, gbit: 1e9,
+            kbyte: 8e3, mbyte: 8e6, gbyte: 8e9
+        };
+        const scaled = value / divisors[this.unit];
+        if (scaled < 1) {
+            decimals = Math.min(6, decimals - Math.floor(Math.log10(scaled)));
+        }
+        return scaled.toFixed(decimals);
+    }
+
+    // bare number for a fixed unit, used on the axis once it carries its own title
+    _formatValue(value, decimals = 2) {
+        value = Number(value);
+        if (isNaN(value) || value <= 0) {
+            return "";
+        }
+
+        return this._scaledValue(value, decimals);
+    }
+
+    // value with its unit label attached, used for auto mode (where the
+    // label can change from tick to tick) and for tooltips
+    _formatUnit(value, decimals = 2) {
+        value = Number(value);
+        if (isNaN(value) || value <= 0) {
+            return "";
+        }
+
+        if (this.unit === 'auto') {
+            const labels = ['bit/s', 'Kbit/s', 'Mbit/s', 'Gbit/s', 'Tbit/s', 'Pbit/s'];
+            const ndx = Math.min(labels.length - 1, Math.max(0, Math.floor(Math.log(value) / Math.log(1000))));
+            return `${(value / Math.pow(1000, ndx)).toFixed(decimals)} ${labels[ndx]}`;
+        }
+
+        return `${this._scaledValue(value, decimals)} ${this._unitLabel()}`;
     }
 
     _chartConfig(dataset) {
@@ -85,9 +136,17 @@ export default class Traffic extends BaseWidget {
                         },
                     },
                     y: {
+                        title: {
+                            // auto mode can switch prefixes from tick to tick
+                            // (Kbit/Mbit/Gbit), so there's no single label to
+                            // pin to the axis there; a fixed unit stays constant,
+                            // so show it once here instead of on every tick
+                            display: this.unit !== 'auto',
+                            text: this._unitLabel()
+                        },
                         ticks: {
                             callback: (value, index, values) => {
-                                return this._formatBits(value);
+                                return this.unit === 'auto' ? this._formatUnit(value) : this._formatValue(value);
                             }
                         }
                     }
@@ -105,7 +164,7 @@ export default class Traffic extends BaseWidget {
                         intersect: false,
                         callbacks: {
                             label: (context) => {
-                                return context.dataset.label + ": " + this._formatBits(context.dataset.data[context.dataIndex].y).toString();
+                                return context.dataset.label + ": " + this._formatUnit(context.dataset.data[context.dataIndex].y).toString();
                             }
                         }
                       },
@@ -123,6 +182,7 @@ export default class Traffic extends BaseWidget {
 
     async _initialize(data) {
         const config = await this.getWidgetConfig();
+        this.unit = config.unit;
         this.datasets = {inbytes: [], outbytes: []};
         for (const dir of ['inbytes', 'outbytes']) {
             let colors = Chart.colorschemes.tableau.Classic10;
@@ -223,6 +283,7 @@ export default class Traffic extends BaseWidget {
 
         return {
             interfaces: {
+                id: 'interfaces',
                 title: this.translations.interfaces,
                 type: 'select_multiple',
                 options: interfaces.map(([key,intf]) => {
@@ -234,12 +295,37 @@ export default class Traffic extends BaseWidget {
                 default: interfaces
                     .filter(([key]) => key === 'lan' || key === 'wan')
                     .map(([key]) => (key))
+            },
+            unit: {
+                id: 'unit',
+                title: this.translations.unit,
+                type: 'select',
+                options: [
+                    { value: 'auto', label: this.translations.unitauto },
+                    { value: 'kbit', label: 'Kbit/s' },
+                    { value: 'mbit', label: 'Mbit/s' },
+                    { value: 'gbit', label: 'Gbit/s' },
+                    { value: 'kbyte', label: 'KByte/s' },
+                    { value: 'mbyte', label: 'MByte/s' },
+                    { value: 'gbyte', label: 'GByte/s' }
+                ],
+                default: 'auto'
             }
         };
     }
 
     async onWidgetOptionsChanged(options) {
+        this.unit = options.unit;
         this.configChanged = true;
+
+        for (const chart of Object.values(this.charts)) {
+            if (chart === null) {
+                continue;
+            }
+            chart.options.scales.y.title.display = this.unit !== 'auto';
+            chart.options.scales.y.title.text = this._unitLabel();
+            chart.update('none');
+        }
     }
 
     onWidgetClose() {

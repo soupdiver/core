@@ -79,6 +79,8 @@
             <trafficin>Traffic In</trafficin>
             <trafficout>Traffic Out</trafficout>
             <interfaces>Interfaces</interfaces>
+            <unit>Unit</unit>
+            <unitauto>Auto</unitauto>
         </translations>
     </traffic>
     <memory>
